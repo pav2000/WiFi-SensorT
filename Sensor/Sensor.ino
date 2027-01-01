@@ -321,13 +321,12 @@ void dashboard(Dashboard& d) {
   const auto& t = ControllerProtocol::stats();
   const uint32_t age = now-t.lastSentSeconds;
   const bool linked = d.online && t.sent && !t.error[0] && age <= uint32_t(controller.intervalSeconds)*2+5;
-  d.controllerState = !controller.enabled ? "Выключен" : linked ? (t.statusError[0] ? "Только передача" : "На связи") :
+  d.controllerState = !controller.enabled ? "Выключен" : linked ? "На связи" :
       (!t.sent && !t.failures && !t.error[0]) ? "Ожидание" : "Нет связи";
   if (!controller.enabled) d.response = "Передача отключена";
   else if (t.sent) d.response = String("Последний ответ ")+String(age)+" с назад";
   else d.response = "Нет успешного обмена";
   if (controller.enabled && t.error[0]) d.alerts[0] = String("Контроллер · ")+t.error;
-  else if (controller.enabled && t.statusError[0]) d.alerts[0] = String("Чтение состояния · ")+t.statusError;
   if (const auto* error=networkError()) d.alerts[1] = error;
   if (trialActive()) d.alerts[1] = "Временное подключение. Подтвердите новый адрес на вкладке «Сеть».";
   if (!sensorChecked) d.trend = "Первое измерение";
@@ -603,8 +602,8 @@ void settingsPage() {
   statistics += String(stats.sent);
   statistics += F("</b></div><div><small>Ошибки</small><b>");
   statistics += String(stats.failures);
-  statistics += F("</b></div><div><small>Ответы</small><b>");
-  statistics += String(stats.statusOk);
+  statistics += F("</b></div><div><small>Попытки</small><b>");
+  statistics += String(stats.attempts);
   statistics += F("</b></div></div><dl>");
   /**
    * @brief Добавляет строку статистики с экранированным значением.
@@ -618,9 +617,7 @@ void settingsPage() {
     statistics += escaped(value);
     statistics += F("</dd></div>");
   };
-  row("Попытки", String(stats.attempts));
   row("Ошибки отправки", String(stats.failures));
-  row("Ошибки чтения состояния", String(stats.statusFailures));
   row("Последняя отправка", stats.sent ? String(uptimeSeconds()-stats.lastSentSeconds)+" с назад" : String("—"));
   row("Последний HTTP отправки", stats.lastHttp ? String(stats.lastHttp) : String("—"));
   statistics += F("</dl><details><summary>Подробная статистика</summary><dl>");
@@ -628,20 +625,9 @@ void settingsPage() {
   row("Всего попыток", String(total.attempts));
   row("Всего отправлено", String(total.sent));
   row("Всего ошибок передачи", String(total.failures));
-  row("Всего ответов", String(total.statusOk));
-  row("Всего ошибок чтения", String(total.statusFailures));
   if (stats.attempts) row("Последняя попытка", String(uptimeSeconds()-stats.lastTry)+" с назад");
-  if (stats.statusOk) row("Последний ответ состояния", String(uptimeSeconds()-stats.lastStatus)+" с назад");
-  if (stats.failures || stats.statusFailures) row("Последняя ошибка", String(uptimeSeconds()-stats.lastErrorAt)+" с назад");
+  if (stats.failures) row("Последняя ошибка", String(uptimeSeconds()-stats.lastErrorAt)+" с назад");
   row("Ошибка отправки", stats.error[0] ? String(stats.error) : String("—"));
-  row("Последний HTTP состояния", stats.statusHttp ? String(stats.statusHttp) : String("—"));
-  row("Ошибка чтения", stats.statusError[0] ? String(stats.statusError) : String("—"));
-  if (stats.hasInfo) {
-    // Порядок подписей совпадает с десятью полями ответа get_infoESP.
-    const char* labels[] = {"TIN", "TOUT", "TBOILER", "Версия", "Память", "Загрузка",
-                            "Время работы контроллера", "Перегрев", "Обороты", "Режим"};
-    for (int i = 0; i < 10; ++i) row(labels[i], stats.info[i]);
-  }
   statistics += F("</dl><p>Основные счётчики относятся к текущей конфигурации. Общие — с запуска или сброса.</p>"
                   "<form method='post' action='/settings/reset-stats'><input type='hidden' name='token' value='");
   statistics += formToken;
@@ -1240,7 +1226,7 @@ bool showingSelfTest() {
     const auto& stats=ControllerProtocol::stats();
     if(checks[2]==2 && failedReadings<3 && now-start<15000) checks[2]=0;
     if(!controller.enabled || checks[2]==2 || checks[3]>=2) checks[4]=3;
-    else if(stats.sent) checks[4]=stats.statusError[0]?2:1;
+    else if(stats.sent) checks[4]=1;
     else if(stats.failures || stats.error[0] || (onlineAt && now-onlineAt>12000)) checks[4]=2;
     else checks[4]=0;
     bool ready=true;

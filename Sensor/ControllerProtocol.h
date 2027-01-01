@@ -32,20 +32,13 @@ struct Config {
 /** Счётчики текущей конфигурации и результат последнего обмена. */
 struct Stats {
   uint32_t attempts; /**< Число заданий, принятых очередью. */
-  uint32_t sent; /**< Число отправок с кодом HTTP 2xx. */
+  uint32_t sent; /**< Число отправок с подтверждением OK. */
   uint32_t failures; /**< Число неудачных отправок температуры. */
-  uint32_t statusOk; /**< Число разобранных ответов get_infoESP. */
-  uint32_t statusFailures; /**< Число ошибок запроса или разбора состояния. */
   uint32_t lastSentSeconds; /**< Время обработки последней успешной отправки, с от запуска. */
   uint32_t lastTry; /**< Постановка последнего задания, с от запуска. */
-  uint32_t lastStatus; /**< Последний полный ответ состояния, с от запуска. */
   uint32_t lastErrorAt; /**< Последний сбой обмена, с от запуска. */
   int lastHttp; /**< Код HTTP отправки или 0 без корректного ответа. */
-  int statusHttp; /**< Код HTTP чтения состояния или 0 без ответа. */
   char error[80]; /**< Текст ошибки отправки, пустая строка при успехе. */
-  char statusError[80]; /**< Текст ошибки чтения состояния. */
-  char info[10][32]; /**< Строки get_infoESP по номеру поля протокола, до 31 байта на поле. */
-  bool hasInfo; /**< Получен хотя бы один полный набор полей. */
 };
 
 /**
@@ -65,7 +58,7 @@ void begin();
 void tick(const Config& config, float temperature, bool connected, uint32_t uptime);
 /**
  * @brief Забирает результат отправки температуры для световой индикации.
- * @param success true при ответе HTTP 2xx.
+ * @param success true при подтверждении OK.
  * @return true, если получен новый результат текущего сеанса.
  */
 bool takeSendIndication(bool& success);

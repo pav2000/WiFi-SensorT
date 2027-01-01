@@ -12,7 +12,7 @@
  * GNU General Public License for more details.
  */
 
-/** Фоновая отправка set_sensorIP и чтение get_infoESP через HTTP Basic. */
+/** Фоновая отправка set_sensorIP через HTTP Basic. */
 
 #include "ControllerProtocol.h"
 #include <atomic>
@@ -37,19 +37,14 @@ struct Job {
 struct Result {
   uint32_t generation; /**< Сеанс, к которому относится ответ. */
   uint32_t sendAt; /**< Завершение запроса передачи, с от запуска. */
-  uint32_t statusAt; /**< Завершение запроса состояния, с от запуска. */
   int sendHttp; /**< Код HTTP запроса set_sensorIP или 0 при сбое обмена. */
-  int statusHttp; /**< Код HTTP запроса get_infoESP или 0 без ответа. */
-  bool sent; /**< Контроллер вернул HTTP 2xx на отправку. */
-  bool statusOk; /**< Все поля состояния успешно разобраны. */
+  bool sent; /**< Контроллер вернул подтверждение OK на отправку. */
   char error[80]; /**< Сообщение об ошибке передачи. */
-  char statusError[80]; /**< Сообщение об ошибке чтения состояния. */
-  char info[10][32]; /**< Строки get_infoESP по номеру поля протокола, до 31 байта на поле. */
 };
-/** Результат отправки до завершения запроса состояния контроллера. */
+/** Результат отправки для светодиода. */
 struct SendIndication {
   uint32_t generation; /**< Сеанс отправки. */
-  bool success; /**< Контроллер вернул HTTP 2xx. */
+  bool success; /**< Контроллер вернул подтверждение OK. */
 };
 QueueHandle_t jobs; /**< Очередь одного задания от основного цикла. */
 QueueHandle_t results; /**< Очередь одного результата от сетевой задачи. */
@@ -98,8 +93,8 @@ int request(const Config& config, const String& path, String& body, char* error)
     return 0;
   }
   encoded[encodedLength] = 0;
-  String header = "GET " + path + " HTTP/1.0\r\nHost: " + config.host +
-      ":" + String(config.port) + "\r\nAuthorization: Basic " +
+  String header = "GET " + path + " HTTP/1.1\r\nHost: " + config.host +
+      (config.port == 80 ? String() : ":" + String(config.port)) + "\r\nAuthorization: Basic " +
       reinterpret_cast<const char*>(encoded) + "\r\nConnection: close\r\n\r\n";
   if (client.print(header) != header.length()) {
     client.stop();
@@ -134,31 +129,28 @@ int request(const Config& config, const String& path, String& body, char* error)
   return code;
 }
 
-/**
- * @brief Разбирает десять полей между маркером команды и концом ответа.
- * @param body Тело HTTP-ответа.
- * @param info Строки в порядке следования полей.
- * @return true при наличии всех десяти полей.
- */
-bool parseInfo(const String& body, char info[10][32]) {
-  const char marker[] = "&get_infoESP=";
-  int start = body.indexOf(marker);
-  if (start < 0) return false;
-  start += sizeof(marker) - 1;
-  const int end = body.indexOf(";&&", start);
-  if (end < 0) return false;
-  String fields = body.substring(start, end);
-  int pos = 0;
-  for (int i = 0; i < 10; ++i) {
-    int next = fields.indexOf(';', pos);
-    if (next < 0) next = fields.length();
-    if (i < 9 && next == int(fields.length())) return false;
-    String field = fields.substring(pos, next);
-    field.trim();
-    field.toCharArray(info[i], 32);
-    pos = next + 1;
+// HTTP 200 также сопровождает ошибки E21–E25. Проверяем ответ команды.
+bool accepted(const String& body, char* error) {
+  String value = body;
+  value.trim();
+  int pos = value.indexOf("set_sensorIP");
+  if (pos >= 0) {
+    value.remove(0, pos + strlen("set_sensorIP"));
+    if (value.startsWith("(") && value.indexOf(')') >= 0)
+      value.remove(0, value.indexOf(')') + 1);
+    if (value.startsWith("=")) value.remove(0, 1);
   }
-  return true;
+  value.trim();
+  while (value.length() && strchr("&;|\x7f", value[0])) value.remove(0, 1);
+  while (value.length() && strchr("&;|\x7f", value[value.length()-1])) value.remove(value.length()-1);
+  value.trim();
+  if (value == "OK") return true;
+  if (value.length() == 3 && value[0] == 'E' && isDigit(value[1]) && isDigit(value[2])) {
+    snprintf(error, 80, "set_sensorIP: %.3s", value.c_str());
+  } else {
+    message(error, 80, "Нет подтверждения set_sensorIP");
+  }
+  return false;
 }
 
 /** @brief Ожидает задания FreeRTOS и возвращает результаты через очередь. Аргумент задачи не используется. */
@@ -172,27 +164,16 @@ void worker(void*) {
       xQueueSend(results, &result, portMAX_DELAY);
       continue;
     }
-    // Порядок полей протокола — номер, температура, RSSI, фиксированный ноль и счётчик.
+    // Порядок полей протокола — номер, температура, RSSI, номинальное питание в мВ (не измеряется) и счётчик.
     String path = "/&set_sensorIP(" + String(job.config.sensorId) + ":" +
-        String(job.temperature, 2) + ":" + String(job.rssi) + ":0:" +
+        String(job.temperature, 2) + ":" + String(job.rssi) + ":3300:" +
         String(job.sequence) + ")&&";
     String body;
     result.sendHttp = request(job.config, path, body, result.error);
     result.sendAt = esp_timer_get_time() / 1000000ULL;
-    result.sent = result.sendHttp >= 200 && result.sendHttp < 300;
-    // Передаём событие сразу, даже если чтение состояния займёт несколько секунд.
+    result.sent = result.sendHttp >= 200 && result.sendHttp < 300 && accepted(body, result.error);
     const SendIndication indication{job.generation, result.sent};
     xQueueOverwrite(indications, &indication);
-    // Состояние запрашивается только после подтверждения отправки.
-    if (result.sent && job.generation == generation.load()) {
-      body = "";
-      result.statusHttp = request(job.config, "/&get_infoESP&&", body, result.statusError);
-      result.statusAt = esp_timer_get_time() / 1000000ULL;
-      if (result.statusHttp >= 200 && result.statusHttp < 300) {
-        result.statusOk = parseInfo(body, result.info);
-        if (!result.statusOk) message(result.statusError, sizeof(result.statusError), "Нет корректного get_infoESP");
-      }
-    }
     xQueueSend(results, &result, portMAX_DELAY);
   }
 }
@@ -252,27 +233,13 @@ void tick(const Config& config, float temperature, bool connected, uint32_t upti
     busy = false;
     // Старое задание освобождает очередь, но не меняет связь нового сеанса.
     if (result.generation != generation.load()) return;
-    counters.hasInfo = result.statusOk;
     counters.lastHttp = result.sendHttp;
-    counters.statusHttp = result.statusHttp;
     memcpy(counters.error, result.error, sizeof(counters.error));
-    memcpy(counters.statusError, result.statusError, sizeof(counters.statusError));
     if (result.sent) {
       ++counters.sent;
       ++all.sent;
       ++sequence;
       counters.lastSentSeconds = result.sendAt;
-      if (result.statusOk) {
-        ++counters.statusOk;
-        ++all.statusOk;
-        counters.lastStatus = result.statusAt;
-        memcpy(counters.info, result.info, sizeof(counters.info));
-        counters.hasInfo = true;
-      } else {
-        ++counters.statusFailures;
-        ++all.statusFailures;
-        counters.lastErrorAt = result.statusAt;
-      }
     } else {
       ++counters.failures;
       ++all.failures;

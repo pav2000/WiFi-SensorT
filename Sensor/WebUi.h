@@ -747,11 +747,13 @@ constexpr char temperatureChart[] = R"HTML(<figure class="temperature-chart">
 /** Закрывающая часть всех HTML-страниц. */
 constexpr char networkSpeedTestControls[] = R"HTML(
 <button type="button" class="secondary" id="network-speed-test">Измерить скорость загрузки</button>
+<label class="switch">Отключить энергосбережение Wi-Fi на время замера<input type="checkbox" id="network-speed-no-sleep" checked></label>
 <progress id="network-speed-progress" aria-label="Загрузка тестовых данных" value="0" max="1048576" hidden></progress>
 <p id="network-speed-result" role="status" hidden></p>
 <script>
 (() => {
   const button = document.getElementById('network-speed-test');
+  const noSleep = document.getElementById('network-speed-no-sleep');
   const result = document.getElementById('network-speed-result');
   const progress = document.getElementById('network-speed-progress');
   const expectedBytes = progress.max;
@@ -759,6 +761,7 @@ constexpr char networkSpeedTestControls[] = R"HTML(
 
   button.addEventListener('click', async () => {
     button.disabled = true;
+    noSleep.disabled = true;
     progress.value = 0;
     progress.hidden = false;
     result.hidden = false;
@@ -767,7 +770,8 @@ constexpr char networkSpeedTestControls[] = R"HTML(
     const timeout = setTimeout(() => controller.abort(), 65000);
     try {
       const start = performance.now();
-      const response = await fetch('/api/network/speedtest', {cache: 'no-store', signal: controller.signal});
+      const url = '/api/network/speedtest' + (noSleep.checked ? '' : '?power_save=keep');
+      const response = await fetch(url, {cache: 'no-store', signal: controller.signal});
       if (response.status === 409) {
         result.textContent = 'Другой замер уже выполняется.';
         return;
@@ -801,6 +805,7 @@ constexpr char networkSpeedTestControls[] = R"HTML(
       clearTimeout(timeout);
       controller.abort();
       progress.hidden = true;
+      noSleep.disabled = false;
       button.disabled = false;
     }
   });

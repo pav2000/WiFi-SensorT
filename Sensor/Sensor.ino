@@ -17,7 +17,7 @@
 #include <Arduino.h>
 #include <OneButton.h>
 #include <Preferences.h>
-#include <WebServer.h>
+#include "ConcurrentWebServer.h"
 #include "NetworkSpeedTest.h"
 #include <WiFi.h>
 #include <esp_random.h>
@@ -74,8 +74,8 @@ bool badSettings; /**< При чтении NVS отклонён хотя бы о
 uint8_t failedReadings; /**< Последовательные ошибки DS18B20 с насыщением на трёх. */
 uint32_t sensorErrors; /**< Число неудачных опросов с запуска. */
 OneButton boot; /**< Обработчик короткого нажатия и удержания BOOT. */
-WebServer web(80); /**< HTTP-сервер веб-интерфейса на порту 80. */
-NetworkSpeedTest networkSpeedTest; /**< Поток тестовых данных с неблокирующей отправкой. */
+ConcurrentWebServer web(80); /**< HTTP-сервер веб-интерфейса на три активных соединения. */
+NetworkSpeedTest networkSpeedTest; /**< Отдельная задача отправки тестовых данных. */
 Preferences preferences; /**< Хранилище настроек в пространстве sensor раздела NVS. */
 NetworkSettings saved{}; /**< Подтверждённые параметры для подключения и отката. */
 NetworkSettings candidate{}; /**< Параметры на время пробного подключения. */
@@ -1298,9 +1298,11 @@ void updateTemperature() {
     sensorTemperature = NAN;
   }
   if (isfinite(sensorTemperature)) {
-    Serial.printf("TEMP: DS18B20 %.1f C\n", sensorTemperature);
+    Serial.printf("TEMP: DS18B20 %.1f C at %lu ms\n", sensorTemperature,
+                  static_cast<unsigned long>(millis()));
   } else {
-    Serial.printf("TEMP: DS18B20 %s\n", Ds18b20::error());
+    Serial.printf("TEMP: DS18B20 %s at %lu ms\n", Ds18b20::error(),
+                  static_cast<unsigned long>(millis()));
   }
 }
 
@@ -1424,12 +1426,27 @@ void setup() {
     web.send(200, "image/svg+xml", FPSTR(faviconSvg));
   });
   web.on("/temperature-history", HTTP_GET, temperatureHistoryJson);
+  if (!networkSpeedTest.begin()) Serial.println("SPEEDTEST: could not start transfer task");
   web.on("/api/network/speedtest", HTTP_GET, []() {
     if (fromSetupNetwork()) apActivity = millis();
-    if (!networkSpeedTest.start(web.client(), millis())) {
-      web.sendHeader("Cache-Control", "no-store");
-      web.send(409, "text/plain; charset=utf-8", "Замер уже выполняется.");
+    web.sendHeader("Cache-Control", "no-store");
+    const String chunk = web.arg("chunk_kib");
+    if (web.hasArg("chunk_kib") && chunk != "1" && chunk != "4" && chunk != "8" &&
+        chunk != "16" && chunk != "32") {
+      web.send(400, "text/plain; charset=utf-8", "Размер порции: 1, 4, 8, 16 или 32 КиБ.");
+      return;
     }
+    const size_t chunkBytes = chunk.isEmpty() ? 8192 : chunk.toInt() * 1024;
+    const auto result = networkSpeedTest.start(web.client(), millis(), web.arg("power_save") != "keep",
+                                               chunkBytes, web.completionFlag());
+    if (result == NetworkSpeedTest::StartResult::Started) {
+      web.detachCurrent();
+      return;
+    }
+    if (result == NetworkSpeedTest::StartResult::Busy)
+      web.send(409, "text/plain; charset=utf-8", "Замер занят.");
+    else
+      web.send(503, "text/plain; charset=utf-8", "Не удалось запустить замер скорости.");
   });
   web.on("/settings", HTTP_GET, settingsPage);
   web.on("/settings", HTTP_POST, submitSettings);
@@ -1470,6 +1487,5 @@ void loop() {
   if (ControllerProtocol::takeSendIndication(sentSuccessfully) && sendLightEnabled)
     StatusLight::flash(sentSuccessfully);
   StatusLight::tick(sendLightEnabled);
-  networkSpeedTest.tick(millis());
   delay(5);
 }

@@ -134,10 +134,12 @@ form+.tile,form+form{margin-top:0}
 #ctrl-host{margin-bottom:3px}
 .net #wifi-form{display:contents}
 .net .tile{margin:0}
-.net .current{grid-column:2;grid-row:1}
+.net .current{grid-column:2;grid-row:2}
 .net .current dl{display:grid;align-content:space-evenly;min-height:175px}
 .net .current dl div{padding:16px 0}
-.net form[action="/network/ap"]{grid-column:2;grid-row:2}
+.net .current progress{display:block;width:100%;margin-top:10px;accent-color:var(--accent)}
+.net .current progress[hidden]{display:none}
+.net form[action="/network/ap"]{grid-column:2;grid-row:1}
 .net form[action="/network/ap"] p{background:#edf7f0;padding:12px 15px;border-radius:12px}
 #scan-controls{display:flex;flex-direction:column;align-items:start}
 #scan-controls :is(p,.field-label):empty{display:none}
@@ -190,7 +192,7 @@ header{height:auto;flex-wrap:wrap;padding:15px 2px 12px;gap:14px;margin-bottom:1
 header strong{font-size:18px}nav{display:flex;order:3;justify-content:space-between;width:100%}nav a{flex:none;padding:8px 12px;font-size:14px}
 .online{font-size:12px}.ico{width:34px;height:34px}
 .dashboard,.tile-grid{display:flex;flex-direction:column;gap:10px}
-.net .current{order:2}.net form[action="/network/ap"]{order:3}
+.net form[action="/network/ap"]{order:2}.net .current{order:3}
 .net .current dl{min-height:0}.net .current dl div{padding:10px 0}
 .tile,.tile-grid>form,.temperature-chart{padding:17px;border-radius:18px}
 .item{padding:12px 15px;gap:10px}.item div{display:grid;grid-template-columns:auto 1fr;flex:1;align-items:center;gap:0 6px}.item b{font-size:15px;text-align:right;margin:0}
@@ -743,4 +745,67 @@ constexpr char temperatureChart[] = R"HTML(<figure class="temperature-chart">
 </script>)HTML";
 
 /** Закрывающая часть всех HTML-страниц. */
+constexpr char networkSpeedTestControls[] = R"HTML(
+<button type="button" class="secondary" id="network-speed-test">Измерить скорость загрузки</button>
+<progress id="network-speed-progress" aria-label="Загрузка тестовых данных" value="0" max="1048576" hidden></progress>
+<p id="network-speed-result" role="status" hidden></p>
+<script>
+(() => {
+  const button = document.getElementById('network-speed-test');
+  const result = document.getElementById('network-speed-result');
+  const progress = document.getElementById('network-speed-progress');
+  const expectedBytes = progress.max;
+  const format = (value, digits) => value.toLocaleString('ru-RU', {maximumFractionDigits: digits});
+
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    progress.value = 0;
+    progress.hidden = false;
+    result.hidden = false;
+    result.textContent = 'Загружаем 1 МиБ…';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 65000);
+    try {
+      const start = performance.now();
+      const response = await fetch('/api/network/speedtest', {cache: 'no-store', signal: controller.signal});
+      if (response.status === 409) {
+        result.textContent = 'Другой замер уже выполняется.';
+        return;
+      }
+      if (!response.ok || !response.body) throw new Error();
+
+      const reader = response.body.getReader();
+      let bytes = 0;
+      let first, last;
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        if (!value.byteLength) continue;
+        last = performance.now();
+        if (bytes === 0) first = last;
+        bytes += value.byteLength;
+        if (bytes > expectedBytes) throw new Error();
+        progress.value = bytes;
+      }
+      if (bytes !== expectedBytes) throw new Error();
+
+      const duration = last - start;
+      const speed = bytes * 8 / (Math.max(1, duration) * 1000);
+      result.textContent = format(speed, 2) + ' Мбит/с за всю загрузку · задержка до первых данных ' +
+        format(first - start, 1) + ' мс';
+    } catch (error) {
+      result.textContent = error.name === 'AbortError'
+        ? 'Время замера истекло.'
+        : 'Не удалось загрузить тестовые данные.';
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+      progress.hidden = true;
+      button.disabled = false;
+    }
+  });
+})();
+</script>
+)HTML";
+
 constexpr char pageEnd[] = "</section></main></body></html>";

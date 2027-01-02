@@ -18,6 +18,7 @@
 #include <OneButton.h>
 #include <Preferences.h>
 #include <WebServer.h>
+#include "NetworkSpeedTest.h"
 #include <WiFi.h>
 #include <esp_random.h>
 #include <esp_timer.h>
@@ -74,6 +75,7 @@ uint8_t failedReadings; /**< Последовательные ошибки DS18B
 uint32_t sensorErrors; /**< Число неудачных опросов с запуска. */
 OneButton boot; /**< Обработчик короткого нажатия и удержания BOOT. */
 WebServer web(80); /**< HTTP-сервер веб-интерфейса на порту 80. */
+NetworkSpeedTest networkSpeedTest; /**< Поток тестовых данных с неблокирующей отправкой. */
 Preferences preferences; /**< Хранилище настроек в пространстве sensor раздела NVS. */
 NetworkSettings saved{}; /**< Подтверждённые параметры для подключения и отката. */
 NetworkSettings candidate{}; /**< Параметры на время пробного подключения. */
@@ -527,7 +529,9 @@ void openForm() {
   body += connected() ? WiFi.localIP().toString() : String("—");
   body += F("</dd></div><div><dt>Сигнал</dt><dd>");
   body += connected() ? String(WiFi.RSSI()) + " дБм" : String("—");
-  body += F("</dd></div></dl></article></div>");
+  body += F("</dd></div></dl>");
+  body += networkSpeedTestControls;
+  body += F("</article></div>");
   sendPage(body);
 }
 
@@ -1420,6 +1424,13 @@ void setup() {
     web.send(200, "image/svg+xml", FPSTR(faviconSvg));
   });
   web.on("/temperature-history", HTTP_GET, temperatureHistoryJson);
+  web.on("/api/network/speedtest", HTTP_GET, []() {
+    if (fromSetupNetwork()) apActivity = millis();
+    if (!networkSpeedTest.start(web.client(), millis())) {
+      web.sendHeader("Cache-Control", "no-store");
+      web.send(409, "text/plain; charset=utf-8", "Замер уже выполняется.");
+    }
+  });
   web.on("/settings", HTTP_GET, settingsPage);
   web.on("/settings", HTTP_POST, submitSettings);
   web.on("/settings/send-light", HTTP_POST, submitSendLight);
@@ -1459,5 +1470,6 @@ void loop() {
   if (ControllerProtocol::takeSendIndication(sentSuccessfully) && sendLightEnabled)
     StatusLight::flash(sentSuccessfully);
   StatusLight::tick(sendLightEnabled);
+  networkSpeedTest.tick(millis());
   delay(5);
 }
